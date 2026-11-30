@@ -116,3 +116,74 @@ def test_embed_without_ollama(tmp_db, runner):
     assert result.exit_code == 0
     assert "Stopped after 0/1" in result.output
     assert "not running" in result.output
+
+
+# ── search --semantic ──────────────────────────────────────────────────────
+
+
+def _seed(runner):
+    _add_book(runner, "Masumiyet Müzesi", "Orhan Pamuk")
+    _add_book(runner, "Valis", "Philip K. Dick")
+    runner.invoke(cli, ["add", "quote", "Masumiyet Müzesi",
+                        "--content", "Şehirde herkes yalnız.", "--page", "42"])
+    runner.invoke(cli, ["add", "note", "Masumiyet Müzesi", "--content", "Ekmek ve yalnızlık"])
+    runner.invoke(cli, ["add", "quote", "Valis", "--content", "The empire never ended"])
+
+
+def test_semantic_search_cross_language(tmp_db, runner, fake_ollama):
+    _seed(runner)
+    result = runner.invoke(cli, ["search", "--semantic", "Einsamkeit in der Großstadt"])
+    assert result.exit_code == 0
+    lines = result.output.splitlines()
+    first = next(i for i, l in enumerate(lines) if "Şehirde herkes yalnız" in l)
+    empire = next(i for i, l in enumerate(lines) if "empire never ended" in l)
+    assert first < empire
+    assert "Masumiyet Müzesi" in result.output
+    assert "42" in result.output
+
+
+def test_semantic_search_filters(tmp_db, runner, fake_ollama):
+    _seed(runner)
+    result = runner.invoke(cli, ["search", "--semantic", "lonely", "--type", "note"])
+    assert "Ekmek ve yalnızlık" in result.output
+    assert "Şehirde" not in result.output
+
+    result = runner.invoke(cli, ["search", "--semantic", "lonely", "--book", "Valis"])
+    assert "empire" in result.output
+    assert "Şehirde" not in result.output
+
+
+def test_semantic_search_vector_mode_and_limit(tmp_db, runner, fake_ollama):
+    _seed(runner)
+    result = runner.invoke(cli, ["search", "--mode", "vector", "lonely", "--limit", "1"])
+    assert "(vector)" in result.output
+    assert "Words" not in result.output
+    assert "empire" not in result.output
+
+
+def test_semantic_search_unknown_book(tmp_db, runner, fake_ollama):
+    result = runner.invoke(cli, ["search", "--semantic", "x", "--book", "Nope"])
+    assert "Book not found" in result.output
+
+
+def test_semantic_search_without_ollama(tmp_db, runner):
+    _seed(runner)
+    result = runner.invoke(cli, ["search", "--semantic", "lonely"])
+    assert result.exit_code == 0
+    assert "needs Ollama" in result.output
+
+
+def test_semantic_search_hints_about_unembedded(tmp_db, runner, monkeypatch):
+    _seed(runner)  # added while Ollama is down
+    monkeypatch.setattr(emb, "embed", fake_embed)
+    result = runner.invoke(cli, ["search", "--semantic", "empire"])
+    assert "run 'book-agent embed' first" in result.output
+    assert "empire never ended" in result.output  # hybrid keyword part still finds it
+
+
+def test_plain_search_unchanged_and_filterable(tmp_db, runner):
+    _seed(runner)
+    result = runner.invoke(cli, ["search", "empire"])
+    assert "The empire never ended" in result.output
+    result = runner.invoke(cli, ["search", "yalnız", "--type", "note"])
+    assert "Ekmek" in result.output and "Şehirde" not in result.output

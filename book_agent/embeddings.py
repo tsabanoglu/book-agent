@@ -128,6 +128,18 @@ def embed_entry(conn, entry_id: int, model: str = EMBED_MODEL) -> bool:
     return True
 
 
+def embed_query(query: str, model: str = EMBED_MODEL) -> np.ndarray:
+    """Embed a search query with the same model as the entries. Raises EmbeddingError."""
+    (vector,) = embed([query], model=model)
+    return _normalise(vector)
+
+
+def count_embedded(conn, model: str = EMBED_MODEL) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM entry_embeddings WHERE model = ?", (model,)
+    ).fetchone()[0]
+
+
 # ── keyword scoring ────────────────────────────────────────────────────────
 
 
