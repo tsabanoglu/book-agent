@@ -187,3 +187,13 @@ def test_plain_search_unchanged_and_filterable(tmp_db, runner):
     assert "The empire never ended" in result.output
     result = runner.invoke(cli, ["search", "yalnız", "--type", "note"])
     assert "Ekmek" in result.output and "Şehirde" not in result.output
+
+
+def test_semantic_search_finds_entry_by_its_context(tmp_db, runner, fake_ollama):
+    _add_book(runner)
+    runner.invoke(cli, ["add", "quote", "Valis", "--content", "Mysterious line about pink light",
+                        "--context", "this is about feeling alone"])
+    runner.invoke(cli, ["add", "quote", "Valis", "--content", "The empire never ended"])
+    result = runner.invoke(cli, ["search", "--mode", "vector", "lonely", "--limit", "1"])
+    assert "pink light" in result.output
+    assert "empire" not in result.output

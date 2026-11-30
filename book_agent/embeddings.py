@@ -25,9 +25,23 @@ ENTRY_WITH_BOOK = (
 # ── what gets embedded ─────────────────────────────────────────────────────
 
 
-def build_embed_text(content: str, book_title: str, author: str | None, tags: str | None) -> str:
-    """Entry text plus book/author/tags, so context helps retrieval."""
+def build_embed_text(
+    content: str,
+    context: str | None,
+    book_title: str,
+    author: str | None,
+    tags: str | None,
+) -> str:
+    """Entry text plus the reader's context note, book/author and tags.
+
+    `context` is where the reader writes why an entry matters, so it carries
+    much of what they'll search for. `expanded` (Ollama-generated background)
+    is deliberately left out: it describes the reference in general terms and
+    would pull results towards encyclopaedic similarity rather than the reader's own reading.
+    """
     parts = [content.strip()]
+    if context and context.strip():
+        parts.append(f"Note: {context.strip()}")
     book = f"Book: {book_title}" + (f" — {author}" if author else "")
     parts.append(book)
     if tags:
@@ -40,7 +54,9 @@ def content_hash(text: str) -> str:
 
 
 def _row_text(row) -> str:
-    return build_embed_text(row["content"], row["book_title"], row["book_author"], row["tags"])
+    return build_embed_text(
+        row["content"], row["context"], row["book_title"], row["book_author"], row["tags"]
+    )
 
 
 # ── vector (de)serialisation ───────────────────────────────────────────────

@@ -44,16 +44,40 @@ def _entry(conn, book_id, content, entry_type="quote", tags=None, page=None):
 # ── text, hashing, blobs ───────────────────────────────────────────────────
 
 
-def test_build_embed_text_includes_book_author_tags():
-    text = emb.build_embed_text("Ein Satz", "Berlin Alexanderplatz", "Döblin", "city,modernity")
+def test_build_embed_text_includes_context_book_author_tags():
+    text = emb.build_embed_text(
+        "Ein Satz", "reminds me of moving to Berlin", "Berlin Alexanderplatz", "Döblin", "city,modernity"
+    )
     assert "Ein Satz" in text
+    assert "reminds me of moving to Berlin" in text
     assert "Berlin Alexanderplatz" in text
     assert "Döblin" in text
     assert "city,modernity" in text
 
 
 def test_build_embed_text_optional_parts():
-    assert emb.build_embed_text("x", "T", None, None) == "x\nBook: T"
+    assert emb.build_embed_text("x", None, "T", None, None) == "x\nBook: T"
+    assert emb.build_embed_text("x", "  ", "T", None, None) == "x\nBook: T"
+
+
+def test_expanded_is_not_embedded(conn, fake_ollama):
+    b = _book(conn, "Valis")
+    e = _entry(conn, b, "one")
+    conn.execute("UPDATE entries SET expanded = 'Gnosticism is...' WHERE id = ?", (e,))
+    emb.embed_entry(conn, e)
+    assert "Gnosticism" not in fake_ollama[0][0]
+    conn.execute("UPDATE entries SET expanded = 'changed' WHERE id = ?", (e,))
+    assert emb.entries_needing_embedding(conn) == []
+
+
+def test_changed_context_marks_stale(conn, fake_ollama):
+    b = _book(conn, "Valis")
+    e = _entry(conn, b, "one")
+    emb.embed_entry(conn, e)
+    conn.execute("UPDATE entries SET context = 'why this matters' WHERE id = ?", (e,))
+    assert [r["id"] for r in emb.entries_needing_embedding(conn)] == [e]
+    emb.embed_entry(conn, e)
+    assert "Note: why this matters" in fake_ollama[-1][0]
 
 
 def test_blob_roundtrip_is_normalised_float32():
