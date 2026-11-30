@@ -2,6 +2,7 @@ import sqlite3
 from datetime import datetime
 
 import click
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 
 from book_agent.db import init_db, get_connection
 from book_agent.display import (
@@ -11,9 +12,19 @@ from book_agent.display import (
     show_entry_detail,
     show_reading_list,
     show_plan_stats,
+    show_search_results,
+)
+from book_agent.config import EMBED_MODEL
+from book_agent.embeddings import (
+    count_embedded,
+    embed_entry,
+    embed_query,
+    embed_rows,
+    entries_needing_embedding,
+    search as semantic_search,
 )
 from book_agent.models import Book, Entry, ReadingListItem
-from book_agent.ollama_client import expand_entry, extract_text_from_image, generate_tags
+from book_agent.ollama_client import EmbeddingError, expand_entry, extract_text_from_image, generate_tags
 
 
 @click.group()
@@ -185,6 +196,14 @@ def _resolve_book(conn, title: str):
     return conn.execute("SELECT * FROM books WHERE title = ?", (title,)).fetchone()
 
 
+def _auto_embed(conn, entry_id: int):
+    """Embed an entry for semantic search; never blocks saving when Ollama is unavailable."""
+    try:
+        embed_entry(conn, entry_id)
+    except EmbeddingError as exc:
+        console.print(f"[dim]Not embedded for semantic search ({exc}) — run 'book-agent embed' later.[/dim]")
+
+
 def _add_entry(title, entry_type, content, page, context, tags, expand):
     conn = get_connection()
     book_row = _resolve_book(conn, title)
@@ -214,14 +233,15 @@ def _add_entry(title, entry_type, content, page, context, tags, expand):
             console.print("[yellow]Ollama unavailable — saved without expansion.[/yellow]")
 
     now = datetime.now().isoformat()
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO entries (book_id, entry_type, content, page, context, expanded, tags, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (book.id, entry_type, content, page, context, expanded, tags, now),
     )
     conn.commit()
-    conn.close()
     console.print(f"[green]Added {entry_type}[/green] to {title}")
+    _auto_embed(conn, cur.lastrowid)
+    conn.close()
 
     if expanded:
         console.print(f"\n[bold]Expanded:[/bold]\n{expanded}")
@@ -316,19 +336,49 @@ def list_entries(title, entry_type):
     show_entries([Entry.from_row(r) for r in rows], book_title=title)
 
 
+ENTRY_TYPES = ["quote", "reference", "concept", "note"]
+
+
 @cli.command("search")
 @click.argument("query")
-def search(query):
-    """Search entries by content, context, or expanded text."""
+@click.option("--semantic", is_flag=True, help="Search by meaning via Ollama embeddings (any language)")
+@click.option("--mode", type=click.Choice(["hybrid", "vector"]), default=None,
+              help="With --semantic: hybrid (meaning + exact words, default) or vector (meaning only)")
+@click.option("--type", "entry_type", type=click.Choice(ENTRY_TYPES), default=None, help="Filter by entry type")
+@click.option("--book", "book_title", default=None, help="Only search within this book")
+@click.option("--limit", type=int, default=10, show_default=True, help="Max results for --semantic")
+def search(query, semantic, mode, entry_type, book_title, limit):
+    """Search entries by words, or by meaning with --semantic."""
     conn = get_connection()
+    book_id = None
+    if book_title:
+        book_row = _resolve_book(conn, book_title)
+        if not book_row:
+            console.print(f"[red]Book not found:[/red] {book_title}")
+            conn.close()
+            return
+        book_id = book_row["id"]
+
+    if semantic or mode:
+        _semantic_search(conn, query, mode or "hybrid", entry_type, book_id, limit)
+        conn.close()
+        return
+
     pattern = f"%{query}%"
-    rows = conn.execute(
+    sql = (
         "SELECT e.*, b.title as book_title FROM entries e "
         "JOIN books b ON e.book_id = b.id "
-        "WHERE e.content LIKE ? OR e.context LIKE ? OR e.expanded LIKE ? OR e.tags LIKE ? "
-        "ORDER BY e.created_at",
-        (pattern, pattern, pattern, pattern),
-    ).fetchall()
+        "WHERE (e.content LIKE ? OR e.context LIKE ? OR e.expanded LIKE ? OR e.tags LIKE ?)"
+    )
+    params: list = [pattern, pattern, pattern, pattern]
+    if entry_type:
+        sql += " AND e.entry_type = ?"
+        params.append(entry_type)
+    if book_id is not None:
+        sql += " AND e.book_id = ?"
+        params.append(book_id)
+    sql += " ORDER BY e.created_at"
+    rows = conn.execute(sql, params).fetchall()
     conn.close()
 
     if not rows:
@@ -338,6 +388,29 @@ def search(query):
     for row in rows:
         entry = Entry.from_row(row)
         show_entry_detail(entry, book_title=row["book_title"])
+
+
+def _semantic_search(conn, query, mode, entry_type, book_id, limit):
+    try:
+        query_vector = embed_query(query)
+    except EmbeddingError as exc:
+        console.print(f"[red]Semantic search needs Ollama:[/red] {exc}")
+        console.print(f"[dim]Plain word search still works: book-agent search \"{query}\"[/dim]")
+        return
+
+    if count_embedded(conn) == 0:
+        console.print("[yellow]No entries are embedded yet — run 'book-agent embed' first.[/yellow]")
+        if mode == "vector":
+            return
+
+    results = semantic_search(
+        conn, query, query_vector, mode=mode, entry_type=entry_type, book_id=book_id, limit=limit
+    )
+    show_search_results(results, query, mode)
+
+    pending = len(entries_needing_embedding(conn))
+    if pending:
+        console.print(f"[dim]{pending} entries not embedded or outdated — run 'book-agent embed'.[/dim]")
 
 
 @cli.command("expand")
@@ -429,10 +502,11 @@ def edit(entry_id, content, page, context, tags):
     updated = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
     entry = Entry.from_row(updated)
     book_row = conn.execute("SELECT * FROM books WHERE id = ?", (entry.book_id,)).fetchone()
-    conn.close()
 
     console.print(f"[green]Updated[/green] #{entry_id}")
     show_entry_detail(entry, book_title=book_row["title"])
+    _auto_embed(conn, entry_id)
+    conn.close()
 
 
 @cli.command("retag")
@@ -476,6 +550,39 @@ def retag(retag_all):
     conn.commit()
     conn.close()
     console.print(f"\n[bold green]Tagged {tagged}/{len(rows)} entries.[/bold green]")
+
+
+@cli.command("embed")
+@click.option("--all", "embed_all", is_flag=True, help="Re-embed every entry, not just missing or outdated ones")
+def embed_cmd(embed_all):
+    """Embed entries for semantic search via Ollama (only missing or outdated ones by default)."""
+    conn = get_connection()
+    rows = entries_needing_embedding(conn, force=embed_all)
+    if not rows:
+        console.print("[dim]All entries are already embedded.[/dim]")
+        conn.close()
+        return
+
+    console.print(f"[bold]Embedding {len(rows)} entries with {EMBED_MODEL}...[/bold]")
+    done = 0
+    try:
+        with Progress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            MofNCompleteColumn(),
+            TimeElapsedColumn(),
+            console=console,
+        ) as progress:
+            task = progress.add_task("Embedding", total=len(rows))
+            for done in embed_rows(conn, rows):
+                progress.update(task, completed=done)
+    except EmbeddingError as exc:
+        console.print(f"[red]Stopped after {done}/{len(rows)} entries:[/red] {exc}")
+        conn.close()
+        return
+
+    conn.close()
+    console.print(f"[bold green]Embedded {done}/{len(rows)} entries.[/bold green]")
 
 
 # ── plan subgroup ──────────────────────────────────────────────────────────

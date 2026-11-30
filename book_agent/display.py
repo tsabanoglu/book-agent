@@ -7,6 +7,13 @@ from book_agent.models import Book, Entry, ReadingListItem
 
 console = Console()
 
+_TYPE_STYLES = {
+    "quote": "italic yellow",
+    "reference": "cyan",
+    "concept": "magenta",
+    "note": "green",
+}
+
 
 def _fmt_date(value: str | None) -> str:
     if not value:
@@ -79,15 +86,8 @@ def show_entries(entries: list[Entry], book_title: str | None = None):
     table.add_column("Tags", style="dim")
     table.add_column("Created", style="dim")
 
-    type_styles = {
-        "quote": "italic yellow",
-        "reference": "cyan",
-        "concept": "magenta",
-        "note": "green",
-    }
-
     for e in entries:
-        style = type_styles.get(e.entry_type, "white")
+        style = _TYPE_STYLES.get(e.entry_type, "white")
         table.add_row(
             str(e.id),
             f"[{style}]{e.entry_type}[/{style}]",
@@ -96,6 +96,46 @@ def show_entries(entries: list[Entry], book_title: str | None = None):
             e.tags or "",
             e.created_at,
         )
+
+    console.print(table)
+
+
+def show_search_results(results, query: str, mode: str):
+    """Ranked semantic search results. `results` are embeddings.SearchResult objects."""
+    if not results:
+        console.print(f"[dim]No results for:[/dim] {query}")
+        return
+
+    hybrid = mode == "hybrid"
+    table = Table(title=f"Semantic search ({mode}): {query}")
+    table.add_column("Score", justify="right", style="bold")
+    if hybrid:
+        table.add_column("Meaning", justify="right", style="dim")
+        table.add_column("Words", justify="right", style="dim")
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Type")
+    table.add_column("Content", ratio=1)
+    table.add_column("Book")
+    table.add_column("Page", justify="right")
+
+    for res in results:
+        row = res.row
+        style = _TYPE_STYLES.get(row["entry_type"], "white")
+        content = row["content"]
+        if len(content) > 300:
+            content = content[:300] + "..."
+        cells = [f"{res.score:.2f}"]
+        if hybrid:
+            cells.append(f"{res.cosine:.2f}" if res.cosine is not None else "–")
+            cells.append(f"{res.keyword:.0%}" if res.keyword else "")
+        cells += [
+            str(row["id"]),
+            f"[{style}]{row['entry_type']}[/{style}]",
+            content,
+            row["book_title"],
+            str(row["page"]) if row["page"] else "",
+        ]
+        table.add_row(*cells)
 
     console.print(table)
 

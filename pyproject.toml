@@ -8,11 +8,17 @@ dependencies = [
     "click",
     "rich",
     "requests",
+    "numpy>=2.5.5",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
 
 [project.scripts]
 book-agent = "book_agent.main:cli"

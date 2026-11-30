@@ -36,9 +36,11 @@ def test_add_quote_no_content(tmp_db, runner):
     assert "Provide either" in result.output
 
 
-def test_add_quote_both_content_and_image_fails(tmp_db, runner):
+def test_add_quote_both_content_and_image_fails(tmp_db, runner, tmp_path):
     _add_book(runner)
-    result = runner.invoke(cli, ["add", "quote", "Valis", "--content", "text", "--from-image", "/tmp/img.png"])
+    img = tmp_path / "img.png"
+    img.write_bytes(b"")
+    result = runner.invoke(cli, ["add", "quote", "Valis", "--content", "text", "--from-image", str(img)])
     assert "Cannot use both" in result.output
 
 
@@ -47,7 +49,7 @@ def test_add_quote_both_content_and_image_fails(tmp_db, runner):
 
 def test_add_reference_autotags(tmp_db, runner):
     _add_book(runner)
-    with patch("book_agent.ollama_client.generate_tags", return_value="philosophy,gnosticism,theology"):
+    with patch("book_agent.main.generate_tags", return_value="philosophy,gnosticism,theology"):
         result = runner.invoke(cli, ["add", "reference", "Valis", "--content", "Gnostic dualism"])
     assert result.exit_code == 0
 
@@ -59,7 +61,7 @@ def test_add_reference_autotags(tmp_db, runner):
 
 def test_add_reference_ollama_unavailable(tmp_db, runner):
     _add_book(runner)
-    with patch("book_agent.ollama_client.generate_tags", return_value=None):
+    with patch("book_agent.main.generate_tags", return_value=None):
         result = runner.invoke(cli, ["add", "reference", "Valis", "--content", "Heraklitus"])
     assert result.exit_code == 0
     assert "unavailable" in result.output
@@ -67,7 +69,7 @@ def test_add_reference_ollama_unavailable(tmp_db, runner):
 
 def test_add_reference_manual_tags_skip_autotag(tmp_db, runner):
     _add_book(runner)
-    with patch("book_agent.ollama_client.generate_tags") as mock_tags:
+    with patch("book_agent.main.generate_tags") as mock_tags:
         runner.invoke(cli, ["add", "reference", "Valis",
                             "--content", "Heraklitus", "--tags", "greek,philosophy"])
         mock_tags.assert_not_called()
@@ -83,8 +85,8 @@ def test_add_reference_manual_tags_skip_autotag(tmp_db, runner):
 
 def test_add_reference_expand(tmp_db, runner):
     _add_book(runner)
-    with patch("book_agent.ollama_client.generate_tags", return_value=None):
-        with patch("book_agent.ollama_client.expand_entry", return_value="Gnosticism is an ancient..."):
+    with patch("book_agent.main.generate_tags", return_value=None):
+        with patch("book_agent.main.expand_entry", return_value="Gnosticism is an ancient..."):
             result = runner.invoke(cli, ["add", "reference", "Valis",
                                         "--content", "Gnostic dualism", "--expand"])
     assert result.exit_code == 0
@@ -108,7 +110,7 @@ def test_list_entries(tmp_db, runner):
 def test_list_entries_filtered_by_type(tmp_db, runner):
     _add_book(runner)
     runner.invoke(cli, ["add", "quote", "Valis", "--content", "A quote"])
-    with patch("book_agent.ollama_client.generate_tags", return_value=None):
+    with patch("book_agent.main.generate_tags", return_value=None):
         runner.invoke(cli, ["add", "reference", "Valis", "--content", "A reference"])
 
     result = runner.invoke(cli, ["list", "Valis", "--type", "quote"])
@@ -218,7 +220,7 @@ def test_expand_entry(tmp_db, runner):
     entry_id = conn.execute("SELECT id FROM entries").fetchone()["id"]
     conn.close()
 
-    with patch("book_agent.ollama_client.expand_entry", return_value="Gnosticism is..."):
+    with patch("book_agent.main.expand_entry", return_value="Gnosticism is..."):
         result = runner.invoke(cli, ["expand", str(entry_id)])
     assert result.exit_code == 0
 
@@ -236,7 +238,7 @@ def test_expand_entry_ollama_unavailable(tmp_db, runner):
     entry_id = conn.execute("SELECT id FROM entries").fetchone()["id"]
     conn.close()
 
-    with patch("book_agent.ollama_client.expand_entry", return_value=None):
+    with patch("book_agent.main.expand_entry", return_value=None):
         result = runner.invoke(cli, ["expand", str(entry_id)])
     assert "not running" in result.output
 

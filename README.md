@@ -8,7 +8,7 @@ Track quotes, references, concepts, and notes as you read — with optional AI-p
 
 - Python 3.13+
 - [uv](https://github.com/astral-sh/uv)
-- [Ollama](https://ollama.com) (optional — only needed for `--expand`, `--from-image`, and `retag`)
+- [Ollama](https://ollama.com) (optional — only needed for `--expand`, `--from-image`, `retag`, and semantic search)
 
 ## Installation
 
@@ -107,11 +107,56 @@ uv run book-agent list "Valis" --type reference
 
 ```bash
 uv run book-agent search "Wordsworth"
+
+# optional filters
+uv run book-agent search "Wordsworth" --type reference --book "Valis"
 ```
 
 ![Reference entry](assets/reference1.png)
 
-### 7. Expand a reference with Ollama
+### 7. Search by meaning (semantic search)
+
+Plain `search` matches exact words. `search --semantic` finds entries about the same *theme or feeling*, even when they share no words with your query, and across languages. A German query can surface a Turkish quote or an English note.
+
+One-time setup:
+
+```bash
+ollama pull bge-m3              # multilingual embedding model (~1.2 GB)
+uv run book-agent embed         # embed your existing entries (shows a progress bar)
+```
+
+New and edited entries are embedded automatically when Ollama is running. If it isn't, the entry is still saved and you'll see a one-line reminder to run `book-agent embed` later.
+
+```bash
+# find quotes about a feeling, in any language
+uv run book-agent search --semantic "Einsamkeit in der Großstadt"
+uv run book-agent search --semantic "the sense that time is running out"
+
+# narrow it down
+uv run book-agent search --semantic "grief" --type quote
+uv run book-agent search --semantic "memory and objects" --book "Masumiyet Müzesi"
+uv run book-agent search --semantic "melancholy" --limit 20
+
+# meaning only, ignoring exact word matches
+uv run book-agent search --semantic --mode vector "Benjamin"
+```
+
+Results are ranked with a score, plus book and page. By default (`hybrid` mode) the score is meaning similarity plus a small bonus when your exact words appear (in the entry, its context, tags, or the book's title/author). Names like "Benjamin" still rank first, and cross-language matches lose nothing. The **Meaning** and **Words** columns show both parts.
+
+What gets embedded for each entry: its content, your `--context` note, the book title and author, and tags. Ollama's `--expand` text is left out on purpose, so results follow your own reading, not encyclopaedia background.
+
+Keeping embeddings fresh:
+
+```bash
+uv run book-agent embed         # only missing or outdated entries (safe to re-run)
+uv run book-agent embed --all   # re-embed everything
+```
+
+An entry counts as outdated when its text, context, tags, or its book's title/author changed, or when you switch embedding model.
+
+To try a different embedding model, change `EMBED_MODEL` in `book_agent/config.py` (or set `BOOK_AGENT_EMBED_MODEL`), pull it with Ollama, and run `book-agent embed`.
+
+### 8. Expand a reference with Ollama
 
 ```bash
 # expand entry #5 on the spot
@@ -126,7 +171,7 @@ uv run book-agent add reference "Valis" \
 
 Ollama will explain the reference on its own terms — no speculation about the book.
 
-### 8. Add an entry from a photo
+### 9. Add an entry from a photo
 
 Point your phone at a page, then:
 
@@ -136,7 +181,7 @@ uv run book-agent add quote "Valis" --from-image ~/Desktop/page1.jpg
 
 The vision model extracts the text; you confirm, edit, or abort before it's saved.
 
-### 9. Auto-tag references and concepts
+### 10. Auto-tag references and concepts
 
 ```bash
 # tag entries that are missing tags
@@ -146,7 +191,7 @@ uv run book-agent retag
 uv run book-agent retag --all
 ```
 
-### 10. Reading plan
+### 11. Reading plan
 
 ```bash
 # add books to your monthly plan
@@ -168,7 +213,7 @@ uv run book-agent plan stats
 uv run book-agent plan stats --all
 ```
 
-### 11. Change a book's read status
+### 12. Change a book's read status
 
 ```bash
 # mark as finished (sets finished_at to today on first use; safe to re-run)
@@ -224,10 +269,14 @@ The app uses two local models by default:
 |---|---|
 | Tag generation & expansion | `phi3` |
 | Image text extraction | `minicpm-v` |
+| Semantic search (embeddings) | `bge-m3` |
 
-Pull them before using AI features:
+Model names live in `book_agent/config.py`. Pull them before using AI features:
 
 ```bash
 ollama pull phi3
 ollama pull minicpm-v
+ollama pull bge-m3
 ```
+
+Every command works without Ollama. Only the AI features need it.

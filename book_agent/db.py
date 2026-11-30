@@ -53,6 +53,18 @@ def init_db():
             created_at TEXT NOT NULL,
             UNIQUE(month, title)
         );
+
+        -- Semantic search: one vector per entry. Additive only; existing
+        -- tables are untouched. Rows are refreshed when the embedded text
+        -- (content_hash) or the embedding model changes.
+        CREATE TABLE IF NOT EXISTS entry_embeddings (
+            entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            dim INTEGER NOT NULL,
+            vector BLOB NOT NULL,
+            created_at TEXT NOT NULL
+        );
     """)
     # migrate: add language column if missing
     cols = [r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()]
