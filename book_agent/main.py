@@ -12,8 +12,9 @@ from book_agent.display import (
     show_reading_list,
     show_plan_stats,
 )
+from book_agent.embeddings import embed_entry
 from book_agent.models import Book, Entry, ReadingListItem
-from book_agent.ollama_client import expand_entry, extract_text_from_image, generate_tags
+from book_agent.ollama_client import EmbeddingError, expand_entry, extract_text_from_image, generate_tags
 
 
 @click.group()
@@ -185,6 +186,14 @@ def _resolve_book(conn, title: str):
     return conn.execute("SELECT * FROM books WHERE title = ?", (title,)).fetchone()
 
 
+def _auto_embed(conn, entry_id: int):
+    """Embed an entry for semantic search; never blocks saving when Ollama is unavailable."""
+    try:
+        embed_entry(conn, entry_id)
+    except EmbeddingError as exc:
+        console.print(f"[dim]Not embedded for semantic search ({exc}) — run 'book-agent embed' later.[/dim]")
+
+
 def _add_entry(title, entry_type, content, page, context, tags, expand):
     conn = get_connection()
     book_row = _resolve_book(conn, title)
@@ -214,14 +223,15 @@ def _add_entry(title, entry_type, content, page, context, tags, expand):
             console.print("[yellow]Ollama unavailable — saved without expansion.[/yellow]")
 
     now = datetime.now().isoformat()
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO entries (book_id, entry_type, content, page, context, expanded, tags, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (book.id, entry_type, content, page, context, expanded, tags, now),
     )
     conn.commit()
-    conn.close()
     console.print(f"[green]Added {entry_type}[/green] to {title}")
+    _auto_embed(conn, cur.lastrowid)
+    conn.close()
 
     if expanded:
         console.print(f"\n[bold]Expanded:[/bold]\n{expanded}")
@@ -429,10 +439,11 @@ def edit(entry_id, content, page, context, tags):
     updated = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
     entry = Entry.from_row(updated)
     book_row = conn.execute("SELECT * FROM books WHERE id = ?", (entry.book_id,)).fetchone()
-    conn.close()
 
     console.print(f"[green]Updated[/green] #{entry_id}")
     show_entry_detail(entry, book_title=book_row["title"])
+    _auto_embed(conn, entry_id)
+    conn.close()
 
 
 @cli.command("retag")
