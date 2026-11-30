@@ -2,6 +2,7 @@ import sqlite3
 from datetime import datetime
 
 import click
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 
 from book_agent.db import init_db, get_connection
 from book_agent.display import (
@@ -12,7 +13,8 @@ from book_agent.display import (
     show_reading_list,
     show_plan_stats,
 )
-from book_agent.embeddings import embed_entry
+from book_agent.config import EMBED_MODEL
+from book_agent.embeddings import embed_entry, embed_rows, entries_needing_embedding
 from book_agent.models import Book, Entry, ReadingListItem
 from book_agent.ollama_client import EmbeddingError, expand_entry, extract_text_from_image, generate_tags
 
@@ -487,6 +489,39 @@ def retag(retag_all):
     conn.commit()
     conn.close()
     console.print(f"\n[bold green]Tagged {tagged}/{len(rows)} entries.[/bold green]")
+
+
+@cli.command("embed")
+@click.option("--all", "embed_all", is_flag=True, help="Re-embed every entry, not just missing or outdated ones")
+def embed_cmd(embed_all):
+    """Embed entries for semantic search via Ollama (only missing or outdated ones by default)."""
+    conn = get_connection()
+    rows = entries_needing_embedding(conn, force=embed_all)
+    if not rows:
+        console.print("[dim]All entries are already embedded.[/dim]")
+        conn.close()
+        return
+
+    console.print(f"[bold]Embedding {len(rows)} entries with {EMBED_MODEL}...[/bold]")
+    done = 0
+    try:
+        with Progress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            MofNCompleteColumn(),
+            TimeElapsedColumn(),
+            console=console,
+        ) as progress:
+            task = progress.add_task("Embedding", total=len(rows))
+            for done in embed_rows(conn, rows):
+                progress.update(task, completed=done)
+    except EmbeddingError as exc:
+        console.print(f"[red]Stopped after {done}/{len(rows)} entries:[/red] {exc}")
+        conn.close()
+        return
+
+    conn.close()
+    console.print(f"[bold green]Embedded {done}/{len(rows)} entries.[/bold green]")
 
 
 # ── plan subgroup ──────────────────────────────────────────────────────────

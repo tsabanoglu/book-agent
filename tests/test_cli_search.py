@@ -68,3 +68,51 @@ def test_edit_without_ollama_still_updates(tmp_db, runner):
     assert result.exit_code == 0
     assert "Updated" in result.output
     assert "book-agent embed" in result.output
+
+
+# ── embed backfill ─────────────────────────────────────────────────────────
+
+
+def _add_entries_offline(runner, *contents):
+    """Add entries while Ollama is 'down' so they start without embeddings."""
+    for c in contents:
+        runner.invoke(cli, ["add", "quote", "Valis", "--content", c])
+
+
+def test_embed_backfills_missing(tmp_db, runner, monkeypatch):
+    _add_book(runner)
+    _add_entries_offline(runner, "one", "two", "three")
+    assert _embedding_count() == 0
+
+    monkeypatch.setattr(emb, "embed", fake_embed)
+    result = runner.invoke(cli, ["embed"])
+    assert result.exit_code == 0
+    assert "Embedded 3/3" in result.output
+    assert _embedding_count() == 3
+
+    result = runner.invoke(cli, ["embed"])
+    assert "already embedded" in result.output
+
+
+def test_embed_all_reembeds_everything(tmp_db, runner, fake_ollama):
+    _add_book(runner)
+    _add_entries_offline(runner, "one", "two")
+    result = runner.invoke(cli, ["embed", "--all"])
+    assert "Embedded 2/2" in result.output
+
+
+def test_embed_picks_up_book_rename(tmp_db, runner, fake_ollama):
+    _add_book(runner)
+    _add_entries_offline(runner, "one")
+    runner.invoke(cli, ["book", "edit", "Valis", "--author", "PKD"])
+    result = runner.invoke(cli, ["embed"])
+    assert "Embedded 1/1" in result.output
+
+
+def test_embed_without_ollama(tmp_db, runner):
+    _add_book(runner)
+    _add_entries_offline(runner, "one")
+    result = runner.invoke(cli, ["embed"])
+    assert result.exit_code == 0
+    assert "Stopped after 0/1" in result.output
+    assert "not running" in result.output
