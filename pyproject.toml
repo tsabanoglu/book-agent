@@ -8,6 +8,7 @@ dependencies = [
     "click",
     "rich",
     "requests",
+    "numpy>=2.5.5",
 ]
 
 [build-system]

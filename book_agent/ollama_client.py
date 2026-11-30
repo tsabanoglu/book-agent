@@ -3,9 +3,14 @@ from pathlib import Path
 
 import requests
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL = "phi3"
-VISION_MODEL = "minicpm-v"
+from book_agent.config import EMBED_MODEL, MODEL, OLLAMA_BASE_URL, VISION_MODEL
+
+OLLAMA_URL = f"{OLLAMA_BASE_URL}/api/generate"
+OLLAMA_EMBED_URL = f"{OLLAMA_BASE_URL}/api/embed"
+
+
+class EmbeddingError(Exception):
+    """Raised when embeddings can't be produced (Ollama down, model not pulled, ...)."""
 
 
 def extract_text_from_image(image_path: str) -> str | None:
@@ -104,3 +109,29 @@ def expand_entry(content: str, book_title: str, author: str | None, context: str
         return None
     except requests.RequestException:
         return None
+
+
+def embed(texts: list[str], model: str = EMBED_MODEL) -> list[list[float]]:
+    """Embed a batch of texts via Ollama. Raises EmbeddingError with a short, user-facing reason."""
+    if not texts:
+        return []
+    try:
+        resp = requests.post(
+            OLLAMA_EMBED_URL,
+            json={"model": model, "input": texts},
+            timeout=120,
+        )
+    except requests.ConnectionError:
+        raise EmbeddingError("Ollama is not running")
+    except requests.RequestException as exc:
+        raise EmbeddingError(f"Ollama request failed: {exc}")
+
+    if resp.status_code == 404:
+        raise EmbeddingError(f"model '{model}' not found — run: ollama pull {model}")
+    if not resp.ok:
+        raise EmbeddingError(f"Ollama returned HTTP {resp.status_code}")
+
+    vectors = resp.json().get("embeddings") or []
+    if len(vectors) != len(texts):
+        raise EmbeddingError("Ollama returned an unexpected number of embeddings")
+    return vectors
